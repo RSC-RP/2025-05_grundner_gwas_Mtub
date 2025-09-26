@@ -1,0 +1,252 @@
+---
+title: "Association analysis on 17k samples"
+author: "Lindsay Clark"
+format: html
+editor: visual
+---
+
+## Overview
+
+Association analysis within candidate genes, across three public datasets totalling 17k samples. See vcf_filter_2024-12-06.qmd for upstream work from this.
+
+## Assembling phenotypes
+
+The three datasets have overlapping but different sets of antibiotics studied. Christoph is interested in all of them.
+
+Import the list of samples to be analyzed.
+
+```{r}
+keep_samples <- readLines("../results/tables/keep_samples_2024-12-16.txt")
+
+orig3k_samples <- keep_samples[-grep("^(CRyPTIC|TBportal)",
+                                     keep_samples)]
+tbportal_samples <- grep("^TBportal", keep_samples, value = TRUE)
+cryptic_samples <- grep("^CRyPTIC", keep_samples, value = TRUE)
+```
+
+### Original 3k dataset (Wellcome Trust)
+
+Import the phenotypes from the analysis of 2700 samples in August.
+
+```{r}
+annodf <- read.table("../data/Annotation.txt", sep = "\t", header = TRUE)
+
+annodf$SampleID <- sub("\\.", "_", annodf$SampleID)
+
+orig3k_samples <- intersect(orig3k_samples, annodf$SampleID)
+
+setdiff(orig3k_samples, annodf$SampleID) # should be empty
+
+mtch <- match(orig3k_samples, annodf$SampleID)
+
+drugs <- c("Isoniazid", "Rifampicin", "Ethambutol", "Pyrazinamide", "Streptomycin",
+           "Ciprofloxacin", "Moxifloxacin", "Ofloxacin", "Amikacin", "Capreomycin", "Kanamycin")
+
+recodeRS <- function(vect){
+    vect <- trimws(vect, which = "both")
+    expected <- c("No result", "R", "S")
+    if(!all(vect %in% expected)){
+        print(setdiff(vect, expected))
+        stop("Unexpected value")
+    }
+    out <- rep(NA_integer_, length(vect))
+    out[vect == "R"] <- 1L
+    out[vect == "S"] <- 0L
+    return(out)
+}
+
+phenodf1 <- data.frame(id = orig3k_samples)
+for(dr in drugs){
+    phenodf1[[dr]] <- recodeRS(annodf[[dr]][mtch])
+}
+```
+
+### CRyPTIC dataset
+
+The CRyPTIC phenotype data has one file just listing the sample IDs, then one file for each antibiotic.
+
+Import and match sample IDs.
+
+```{r}
+cryptic_ids <- readLines("../data/cryptic/pheno/cryptic_R1_200612_pheno_sample_IDs_10422.txt")
+cryptic_ids <- paste0("CRyPTIC_", cryptic_ids)
+
+setdiff(cryptic_samples, cryptic_ids) # empty
+
+mtch <- match(cryptic_samples, cryptic_ids)
+```
+
+Figure out the antibiotic codes. See Fig. 1B caption of <https://doi.org/10.1371/journal.pbio.3001755>. Only six overlap between the original 3k dataset and the CRyPTIC dataset.
+
+```{r}
+abcodes <- c(Isoniazid = "INH", Rifampicin = "RIF", Ethambutol = "EMB", 
+             Moxifloxacin = "MXF", Amikacin = "AMI", Kanamycin = "KAN",
+             Bedaquiline = "BDQ", Clofazimine = "CFZ", Delamanid = "DLM",
+             Ethionamide = "ETH", Levofloxacin = "LEV", Linezolid = "LZD",
+             Rifabutin = "RFB")
+```
+
+Build a data frame for this dataset to rbind into the first.
+
+```{r}
+phenodf2 <- data.frame(id = cryptic_samples)
+
+for(dr in names(abcodes)){
+  if(!dr %in% names(abcodes)){
+    phenodf2[[dr]] <- NA
+    next
+  }
+  tmp <- readLines(paste0("../data/cryptic/pheno/binary_MTB_updateIcat/cryptic_R1_200612_pheno_MTB_",
+                          abcodes[dr],
+                          "_HIGH_only_gemma_format_binary.txt"))
+  tmp <- as.integer(tmp)
+  phenodf2[[dr]] <- tmp[mtch]
+}
+```
+
+### TBportals dataset
+
+The data are in a pretty strange format so a lot of processing is needed. One spreadsheet has sample keys but not useful information about resistances to specific antibiotics. The other has results of individual assays.
+
+Get specimen IDs.
+
+```{r}
+tbplookup <- read.csv("../data/TB_Portals_Genomics_August_2023.csv")
+
+spec_ids <- 
+  tbplookup$specimen_id[match(tbportal_samples,
+                              paste0("TBportal_",
+                                     tbplookup$specimen_identifier))]
+```
+
+Import table of assay results.
+
+```{r}
+tbpassays <- read.csv("../data/TB_Portals_Sequenced_DST_August_2023.csv")
+```
+
+Get all of the drug names from this spreadsheet. There are 27.
+
+```{r}
+res_columns <- colnames(tbpassays)[-(1:17)]
+tbp_drugs <- unique(sub("^[^_]*_", "", res_columns))
+```
+
+Each sample has multiple assay rows. Get the indices for these.
+
+```{r}
+rowind <- sapply(spec_ids, \(x) which(tbpassays$specimen_id == x))
+names(rowind) <- tbportal_samples
+```
+
+Also get column indices for each drug.
+
+```{r}
+colind <- sapply(tbp_drugs, \(x) grep(paste0("_", x, "$"), colnames(tbpassays)))
+```
+
+Build a matrix to make it easier to fill in with a loop.
+
+```{r}
+tbp_mat <- matrix(NA_integer_, nrow = length(tbportal_samples),
+                  ncol = length(tbp_drugs),
+                  dimnames = list(tbportal_samples, tbp_drugs))
+```
+
+Run loop.
+
+```{r}
+for(i in seq_along(tbportal_samples)){
+  for(j in seq_along(tbp_drugs)){
+    vals <- unlist(tbpassays[rowind[[i]], colind[,j]])
+    if(("S" %in% vals) & !("R" %in% vals)) tbp_mat[i,j] <- 0L
+    if(("R" %in% vals) & !("S" %in% vals)) tbp_mat[i,j] <- 1L
+  }
+}
+```
+
+A few don't have any that are resistant, or don't have any data at all, so eliminate these. This leaves 23 drugs.
+
+```{r}
+tbpmean <- colMeans(tbp_mat, na.rm = TRUE)
+
+tbp_mat <- tbp_mat[,!is.na(tbpmean) & tbpmean > 0]
+
+colSums(!is.na(tbp_mat))
+```
+
+Capitalize the drug names to match the other two datasets.
+
+```{r}
+colnames(tbp_mat) <- gsub("\\b([a-z])", "\\U\\1", colnames(tbp_mat), perl=TRUE)
+```
+
+### Combine datasets
+
+```{r}
+alldrugs <- unique(c(colnames(phenodf1)[-1], colnames(phenodf2)[-1],
+                     colnames(tbp_mat)))
+
+phenodf3 <- data.frame(id = rownames(tbp_mat),
+                       tbp_mat)
+
+phenodf <- dplyr::bind_rows(phenodf1, phenodf2, phenodf3)
+```
+
+```{r}
+#saveRDS(phenodf, "../results/R_objects/phenotypes_2024-12-16.rds")
+```
+
+```{r}
+phenodf <- readRDS("../results/R_objects/phenotypes_2024-12-16.rds")
+```
+
+```{r}
+write.csv(phenodf, "../data/phenotypes_2024-12-16.csv")
+```
+
+## PySeer setup
+
+Covariates can be labels, which is probably best in this case.
+
+```{r}
+covtab <- data.frame(samples = phenodf$id)
+covtab$dataset <- "Orig3k"
+covtab$dataset[grep("CRyPTIC", covtab$samples)] <- "CRyPTIC"
+covtab$dataset[grep("TBportal", covtab$samples)] <- "TBportal"
+
+write.table(covtab,
+            file = "../results/pyseer_prep/covariates_2024-12-23.txt",
+            sep = "\t", row.names = FALSE, col.names = TRUE,
+            quote = FALSE)
+```
+
+Phenotypes
+
+```{r}
+phenodf <- readRDS("../results/R_objects/phenotypes_2024-12-16.rds")
+
+colnames(phenodf)[1] <- "samples"
+
+write.table(phenodf,
+            file = "../results/pyseer_prep/phenotypes_2024-12-23.txt",
+            sep = "\t", row.names = FALSE, col.names = TRUE,
+            quote = FALSE)
+```
+
+Kinship
+
+```{r}
+GRM <- readRDS("../results/R_objects/relatedness_rand10_2024-12-10.rds")
+
+GRM[GRM < 0] <- 0
+
+GRM <- GRM[phenodf$samples, phenodf$samples]
+
+writeLines(paste0("\t", paste(colnames(GRM), collapse = "\t")),
+           "../results/pyseer_prep/kinship_2024-12-23.txt")
+write.table(GRM,
+            file = "../results/pyseer_prep/kinship_2024-12-23.txt",
+            sep = "\t", row.names = TRUE, col.names = FALSE,
+            quote = FALSE, append = TRUE)
+```

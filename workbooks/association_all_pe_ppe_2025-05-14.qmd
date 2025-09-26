@@ -1,0 +1,1025 @@
+---
+title: "Association analysis with 167 PE/PPE genes"
+author: "Lindsay Clark"
+format: html
+editor: visual
+---
+
+## Overview
+
+We want an association analysis on all PE and PPE genes, plus the positive controls from before, to include in a manuscript.
+
+## Regions of interest
+
+```{r}
+library(GenomicRanges)
+```
+
+Load in genome annotation from Mycobrowser.
+
+```{r}
+gff <- rtracklayer::import("../data/Mycobacterium_tuberculosis_H37Rv_gff_v5.gff")
+```
+
+Load in table of genes from Vishant.
+
+```{r}
+pe_ppe_genelist <-
+  read.table("../data/All_PE_PPE_Annotation_July_2023.txt",
+             sep = "\t", header = TRUE)
+
+setdiff(pe_ppe_genelist$H37Rv.gene, gff$Locus)
+"Rv3021c" %in% gff$Locus
+"Rv3022c" %in% gff$Locus
+
+setdiff(pe_ppe_genelist$uniprot, gff$UniProt)
+
+pe_ppe_geneids <- c(pe_ppe_genelist$H37Rv.gene[pe_ppe_genelist$H37Rv.gene != "Rv3021c/Rv3022c"],
+                    "Rv3021c", "Rv3022c")
+```
+
+Get prior genes of interest. Extract the positive control genes.
+
+```{r}
+geneGRold <- readRDS("../results/R_objects/gene_locations.rds")
+
+sort(names(geneGRold))
+
+poscont_genes <- c("gyrA", "rpoB", "inhA", "katG", "ahpC")
+
+poscont_genes %in% gff$Name
+temprows <- which(gff$Name %in% poscont_genes)
+
+poscont_gr <- GRanges("MT_H37RV_V3", ranges(gff)[temprows],
+                      strand = strand(gff)[temprows])
+names(poscont_gr) <- gff$Name[temprows]
+poscont_gr$Locus <- gff$Locus[temprows]
+```
+
+Format GFF to combine with previous GRanges object.
+
+```{r}
+keeprows <- which(gff$Locus %in% pe_ppe_geneids)
+
+pe_ppe_gr <- GRanges("MT_H37RV_V3", ranges(gff)[keeprows],
+                     strand = strand(gff)[keeprows])
+
+names(pe_ppe_gr) <- gff$Name[keeprows]
+pe_ppe_gr$Locus <- gff$Locus[keeprows]
+```
+
+Concatenate the control and PE/PPE GRanges objects.
+
+```{r}
+geneGR <- c(poscont_gr, pe_ppe_gr)
+#saveRDS(geneGR, "../results/R_objects/gene_locations_2025-05-14.rds")
+```
+
+## Variant filtering
+
+```{r}
+library(VariantAnnotation)
+library(GenomicRanges)
+```
+
+```{r}
+vfile <- VcfFile("../results/vcf/Mtub_3datasets_fullgenome.norm.vcf.gz")
+
+hdr <- scanVcfHeader(vfile)
+
+meta(hdr)$contig
+```
+
+Import gene locations and get promoters (168 PE/PPE, 5 controls).
+
+```{r}
+geneGR <- readRDS("../results/R_objects/gene_locations_2025-05-14.rds")
+
+geneGR_prom <- promoters(geneGR, upstream = 150, downstream = 0)
+
+names(geneGR_prom) <- paste0(names(geneGR), "_promoter")
+```
+
+Write to regions file for BCFtools. Many genes are immediately adjacent, so we can use `reduce` to avoid reading in certain regions twice. We get 137 regions instead of the original 173.
+
+```{r}
+bcftools_df <- data.frame(Chromosome = seqnames(geneGR))
+minstrand <- as.character(strand(geneGR)) == "-"
+bcftools_df$Start <- start(geneGR_prom)
+bcftools_df$Start[minstrand] <- start(geneGR)[minstrand]
+bcftools_df$End <- end(geneGR)
+bcftools_df$End[minstrand] <- end(geneGR_prom)[minstrand]
+bcftools_df <- bcftools_df[order(bcftools_df$Start),]
+
+bcftools_gr <- GRanges(seqnames = bcftools_df$Chromosome,
+                       ranges = IRanges(bcftools_df$Start,
+                                        bcftools_df$End))
+bcftools_gr <- reduce(bcftools_gr)
+
+bcftools_df <- data.frame(Chromosome = seqnames(bcftools_gr),
+                          Start = start(bcftools_gr),
+                          End = end(bcftools_gr))
+
+# write.table(bcftools_df,
+#             file = "../results/vcf/gene_regions_2025-05-14.txt",
+#             sep = "\t", row.names = FALSE, col.names = FALSE,
+#             quote = FALSE)
+```
+
+Use BCFtools to subset the VCF to these regions
+
+```{bash, eval = FALSE}
+srun --partition=cpu-core-sponsored --account=cpu-core-sponsored \
+  --nodes=1 --ntasks=1 \
+  --cpus-per-task=1 --mem-per-cpu=7500M --time=0-04:00:00 \
+  --pty /bin/bash
+
+apptainer exec \
+--bind /data/hps/assoc \
+/data/hps/assoc/public/bioinformatics/container/cliSeqTools/BioinformaticsCliTools.sif \
+bcftools view \
+-R /data/hps/assoc/private/grundner_lab/user/lclar5/2024-08_grundner_gwas/results/vcf/gene_regions_2025-05-14.txt \
+-O z \
+-o /data/hps/assoc/private/grundner_lab/user/lclar5/2024-08_grundner_gwas/results/vcf/Mtub_3datasets_173genes.vcf.gz \
+/data/hps/assoc/private/grundner_lab/user/lclar5/2024-08_grundner_gwas/results/vcf/Mtub_3datasets_fullgenome.norm.vcf.gz
+
+apptainer exec \
+--bind /data/hps/assoc \
+/data/hps/assoc/public/bioinformatics/container/cliSeqTools/BioinformaticsCliTools.sif \
+bcftools index --tbi \
+/data/hps/assoc/private/grundner_lab/user/lclar5/2024-08_grundner_gwas/results/vcf/Mtub_3datasets_173genes.vcf.gz
+```
+
+Count records. There are 50,022 variants out of 368,774.
+
+```{bash}
+gunzip -c /data/hps/assoc/private/grundner_lab/user/lclar5/2024-08_grundner_gwas/results/vcf/Mtub_3datasets_173genes.vcf.gz | grep "^[^#]" | wc -l
+
+gunzip -c /data/hps/assoc/private/grundner_lab/user/lclar5/2024-08_grundner_gwas/results/vcf/Mtub_3datasets_fullgenome.norm.vcf.gz | grep "^[^#]" | wc -l
+```
+
+Look at the variants. There are 162 indels.
+
+```{r}
+varranges <- readVcf("../results/vcf/Mtub_3datasets_173genes.vcf.gz",
+               param = ScanVcfParam(geno = NA))
+
+table(info(varranges)$INDEL)
+```
+
+## Agglomerate to amino acid level
+
+```{r}
+fasta <- readDNAStringSet("../../2024-08_grundner_gatk/resources/MT_H37RV_V3.fasta") 
+```
+
+Since the VCF is large, read in gene by gene. See script `coding_consequences_2025-05-14.R`
+
+```{r}
+load("../results/R_objects/genotype_by_residue_2025-05-19.RData")
+```
+
+Concatenate and convert to integer. There are 23,015 sites.
+
+```{r}
+GT_aa <- do.call(cbind, GT_aa_list)
+
+aadf <- do.call(rbind, aadf_list)
+
+vardf <- do.call(rbind, vardf_list)
+
+rm(GT_aa_list, aadf_list, vardf_list)
+
+GT_aa_num <- sweep(GT_aa, 2, aadf$majorAA, "!=")
+mode(GT_aa_num) <- "integer"
+```
+
+Impute missing data as common allele.
+
+```{r}
+GT_aa_num[is.na(GT_aa_num)] <- 0L
+
+summary(colMeans(GT_aa_num))
+```
+
+Filter to residues with at least five individuals with minor allele. This brings the number of sites down to 10,180.
+
+```{r}
+keepres <- which(colSums(GT_aa_num) >= 5)
+```
+
+## Import promoter variants
+
+Trim promoters to not overlap with any coding regions in GFF
+
+```{r}
+gff_cds <- gff[gff$type == "CDS"]
+gr_cds <- GRanges(seqnames = seqlevels(geneGR),
+                  ranges = ranges(gff_cds),
+                  strand = strand(gff_cds))
+
+fo <- findOverlaps(geneGR_prom, gr_cds)
+
+newranges <- as.data.frame(geneGR_prom)
+
+for(i in seq_along(fo)){
+  q <- queryHits(fo)[i]
+  s <- subjectHits(fo)[i]
+  # entirely within
+  if(newranges$start[q] > start(gr_cds[s]) & newranges$end[q] < end(gr_cds[s])){
+    newranges$start[q] <- 0L
+    newranges$end[q] <- 0L
+    next
+  }
+  # coding region upstream
+  if(newranges$strand[q] == "-" && newranges$end[q] > start(gr_cds[s])){
+    newranges$end[q] <- start(gr_cds[s]) - 1L
+  }
+  if(newranges$strand[q] == "+" && newranges$start[q] < end(gr_cds[s])){
+    newranges$start[q] <- end(gr_cds[s]) + 1L
+  }
+}
+
+sum(newranges$end <= newranges$start) # 10 to remove entirely
+newranges <- newranges[newranges$end > newranges$start,]
+
+geneGR_prom_trimmed <- GRanges(seqnames = newranges$seqnames,
+                               ranges = IRanges(start = newranges$start,
+                                                end = newranges$end),
+                               strand = newranges$strand,
+                               Locus = newranges$Locus)
+names(geneGR_prom_trimmed) <- rownames(newranges)
+
+summary(width(geneGR_prom_trimmed)) # some trimmed as short as 2nt, most not trimmed
+
+findOverlaps(geneGR_prom_trimmed, gr_cds) # overlaps gone
+```
+
+Read in promoter variants. Aggregate to position.
+
+```{r}
+vardf_list <- vector(mode = "list", length = length(geneGR_prom_trimmed))
+promdf_list <- vector(mode = "list", length = length(geneGR_prom_trimmed))
+GT_list <- vector(mode = "list", length = length(geneGR_prom_trimmed))
+
+for(i in seq_along(geneGR_prom_trimmed)){
+  thisgr <- geneGR_prom_trimmed[i]
+  thisvcf <- readVcf("../results/vcf/Mtub_3datasets_173genes.vcf.gz",
+                     param = ScanVcfParam(geno = "GT", which = thisgr))
+  nvar <- nrow(thisvcf)
+  if(nvar == 0) next
+  
+  gn <- sub("_promoter$", "", names(geneGR_prom_trimmed)[i])
+  message(paste(i, gn, geneGR_prom_trimmed$Locus[i]))
+  vardf_list[[i]] <- data.frame(Gene = rep(gn, nvar),
+                                Locus = rep(geneGR_prom_trimmed$Locus[i],
+                                            nvar),
+                                Position = start(thisvcf),
+                                Ref = as.character(rowRanges(thisvcf)$REF),
+                                Alt = as.character(unlist(rowRanges(thisvcf)$ALT)))
+  vardf_list[[i]]$Variant <-
+    paste0(vardf_list[[i]]$Position, ":", vardf_list[[i]]$Ref, "/",
+           vardf_list[[i]]$Alt)
+  if(as.character(strand(thisgr)) == "+"){
+    vardf_list[[i]]$Promoter_pos <-
+       vardf_list[[i]]$Position - end(thisgr) - 1L
+  } else {
+    vardf_list[[i]]$Promoter_pos <-
+      start(thisgr) - 1L - vardf_list[[i]]$Position
+  }
+  vardf_list[[i]]$genepos <- paste(vardf_list[[i]]$Gene,
+                                   vardf_list[[i]]$Promoter_pos,
+                                   "promoter", sep = ":")
+  promdf_list[[i]] <-
+    data.frame(genepos = unique(vardf_list[[i]]$genepos))
+  promdf_list[[i]]$Gene <- gn
+  promdf_list[[i]]$Promoter_pos <-
+    as.integer(sapply(strsplit(promdf_list[[i]]$genepos, ":"), `[`, 2))
+  promdf_list[[i]]$Type <- "promoter"
+  promdf_list[[i]]$Variants <- NA_character_
+  promdf_list[[i]]$majorNT <- NA_character_
+  promdf_list[[i]]$minorNT <- NA_character_
+  GT_list[[i]] <- matrix(NA_integer_, nrow = ncol(thisvcf),
+                            ncol = nrow(promdf_list[[i]]),
+                            dimnames = list(colnames(thisvcf), 
+                                            promdf_list[[i]]$genepos))
+  
+  for(j in seq_len(nrow(promdf_list[[i]]))){
+    varrows <- which(vardf_list[[i]]$genepos ==
+                       promdf_list[[i]]$genepos[j])
+    tempgt <- geno(thisvcf)$GT[varrows,,drop=FALSE]
+    thisnt <- rep(NA_character_, ncol(tempgt))
+    thisref <- vardf_list[[i]]$Ref[varrows][1]
+    thisnt[colSums(tempgt == "0") == nrow(tempgt)] <- thisref
+    for(k in varrows){
+      thisalt <- vardf_list[[i]]$Alt[k]
+      thisnt[geno(thisvcf)$GT[k,] == "1"] <- thisalt
+    }
+    tab <- sort(table(thisnt), decreasing = TRUE)
+    promdf_list[[i]]$majorNT[j] <- names(tab)[1]
+    promdf_list[[i]]$minorNT[j] <- paste(names(tab)[-1], collapse = ";")
+    promdf_list[[i]]$Variants[j] <-
+      paste(vardf_list[[i]]$Variant[varrows], collapse = ";")
+    thisnum <- rep(NA_integer_, length(thisnt))
+    thisnum[which(thisnt == names(tab)[1])] <- 0L
+    thisnum[which(thisnt %in% names(tab)[-1])] <- 1L
+    GT_list[[i]][,j] <- thisnum
+  }
+}
+```
+
+Concatenate. There were 2242 variants which agglomerated to 2147 sites.
+
+```{r}
+GT_prom_num <- do.call(cbind, GT_list)
+vardf_prom <- do.call(rbind, vardf_list)
+promdf <- do.call(rbind, promdf_list)
+
+rm(GT_list, vardf_list, promdf_list)
+
+#save(GT_prom_num, vardf_prom, promdf,
+#     file = paste0("../results/R_objects/promoter_genotypes_",
+#                   Sys.Date(), ".RData"))
+```
+
+Impute missing to major allele
+
+```{r}
+GT_prom_num[is.na(GT_prom_num)] <- 0L
+```
+
+Filtering for variants seen at least five times in the dataset. This retains 629 out of 2147 sites.
+
+```{r}
+keepres2 <- which(colSums(GT_prom_num) >= 5)
+```
+
+## Export for PySeer
+
+```{r}
+cv <- read.table("../results/pyseer_prep/covariates_2024-12-23.txt",
+                 sep = "\t", header = TRUE)
+
+keep_samples <- cv$samples
+```
+
+```{r}
+GT_all <- t(cbind(GT_aa_num[,keepres],
+                  GT_prom_num[,keepres2]))[,keep_samples]
+```
+
+Filter variants again after removing samples we aren't using. This leaves us with 10,681 variants.
+
+```{r}
+GT_all_filt <- GT_all[rowSums(GT_all) >= 5,]
+```
+
+```{r}
+#write.table(data.frame(Variant = rownames(GT_all_filt), GT_all_filt),
+#            "../results/pyseer_prep/geno_all_peppe_2025-05-20.Rtab",
+#            sep = "\t", row.names = FALSE, col.names = TRUE,
+#            quote = FALSE, na = '.')
+```
+
+See script `pyseer_all_peppe_2025-05-20.sh`
+
+## Process Pyseer output
+
+```{r}
+pyseer_files <- list.files("../results/pyseer_out",
+                           pattern = ".*_all_pe_ppe_2025\\-05\\-20\\.txt")
+
+drugs <- sub("_all_pe_ppe_2025-05-20.txt", "", pyseer_files,
+                 fixed = TRUE)
+
+pyseer_df_list <- sapply(paste0("../results/pyseer_out/", pyseer_files),
+                         read.table, header = TRUE, sep = "\t",
+                         simplify = FALSE)
+
+names(pyseer_df_list) <- drugs
+
+for(i in seq_along(pyseer_df_list)){
+    x <- pyseer_df_list[[i]]
+    x <- data.frame(phenotype = rep(drugs[i], nrow(x)),
+                    x)
+    pyseer_df_list[[i]] <- x
+}
+
+pyseer_df <- do.call(rbind, pyseer_df_list)
+```
+
+There are 5024 significant associations, and 4056 of them have a positive association with resistance.
+
+```{r}
+min(pyseer_df$lrt.pvalue, na.rm = TRUE) # 0
+
+pyseer_df$FDR.global <- p.adjust(pyseer_df$lrt.pvalue, method = "fdr")
+
+sum(pyseer_df$FDR.global < 0.05, na.rm = TRUE) # 5024 sig associations
+
+sum(pyseer_df$FDR.global < 0.05 & pyseer_df$beta > 0, na.rm = TRUE)
+```
+
+Tally strains in different categories.
+
+```{r}
+phenodf <- readRDS("../results/R_objects/phenotypes_2024-12-16.rds")
+
+pyseer_df$n_S_REF <- NA_integer_
+pyseer_df$n_S_ALT <- NA_integer_
+pyseer_df$n_R_REF <- NA_integer_
+pyseer_df$n_R_ALT <- NA_integer_
+
+for(i in seq_len(nrow(pyseer_df))){
+    drug <- pyseer_df$phenotype[i]
+    snp <- pyseer_df$variant[i]
+    pyseer_df$n_S_maj[i] <- sum(phenodf[[drug]] == 0L & GT_all[snp,] == 0L, na.rm = TRUE)
+    pyseer_df$n_S_min[i] <- sum(phenodf[[drug]] == 0L & GT_all[snp,] == 1L, na.rm = TRUE)
+    pyseer_df$n_R_maj[i] <- sum(phenodf[[drug]] == 1L & GT_all[snp,] == 0L, na.rm = TRUE)
+    pyseer_df$n_R_min[i] <- sum(phenodf[[drug]] == 1L & GT_all[snp,] == 1L, na.rm = TRUE)
+}
+
+pyseer_df$odds_ratio <- (pyseer_df$n_R_min / pyseer_df$n_S_min) /
+  (pyseer_df$n_R_maj / pyseer_df$n_S_maj)
+```
+
+```{r}
+samdf <- readRDS("../results/R_objects/samples_2024-12-16.rds")
+
+pyseer_df$S_lineages_minor_allele <- NA_character_
+pyseer_df$R_lineages_minor_allele <- NA_character_
+
+for(i in seq_len(nrow(pyseer_df))){
+    drug <- pyseer_df$phenotype[i]
+    snp <- pyseer_df$variant[i]
+    mal <- 1L
+    s_ind <- phenodf$id[which(phenodf[[drug]] == 0L & GT_all[snp,] == mal)]
+    r_ind <- phenodf$id[which(phenodf[[drug]] == 1L & GT_all[snp,] == mal)]
+    s_lineages <- sort(unique(samdf$Lineage[match(s_ind, samdf$Sample)]))
+    r_lineages <- sort(unique(samdf$Lineage[match(r_ind, samdf$Sample)]))
+    s_lineages <- sub("^Lineage\\.", "", s_lineages)
+    r_lineages <- sub("^Lineage\\.", "", r_lineages)
+    s_lineages <- s_lineages[s_lineages != ""]
+    r_lineages <- r_lineages[r_lineages != ""]
+    pyseer_df$S_lineages_minor_allele[i] <- paste(s_lineages, collapse = ";")
+    pyseer_df$R_lineages_minor_allele[i] <- paste(r_lineages, collapse = ";")
+}
+```
+
+Add in additional data about the residues/sites.
+
+```{r}
+temp <- data.frame(variant = c(aadf$Residue, promdf$genepos),
+                   major_allele = c(aadf$majorAA, promdf$majorNT),
+                   minor_allele = c(aadf$minorAA, promdf$minorNT),
+                   Variants = c(aadf$Variants, promdf$Variants))
+
+test <- dplyr::left_join(pyseer_df, temp, by = "variant")
+pyseer_df <- test
+
+#saveRDS(pyseer_df,
+#        file = "../results/R_objects/pyseer_output_2025-05-20.rds")
+```
+
+```{r}
+pyseer_df <- readRDS("../results/R_objects/pyseer_output_2025-05-20.rds")
+```
+
+Filter out PGRS genes (there are 64 of them).
+
+```{r}
+pyseer_df$Gene <- sub("\\:.*", "", pyseer_df$variant)
+
+exclude_genes <- c("lipY", "wag22",
+                   grep("PGRS", unique(pyseer_df$Gene), value = TRUE))
+
+pyseer_df <- pyseer_df[!pyseer_df$Gene %in% exclude_genes,]
+```
+
+Re-filter based on minor allele count, after accounting for missing phenotypes. This keeps 42,478 variants out of 96,925.
+
+```{r}
+pyseer_df <- pyseer_df[pyseer_df$n_S_min + pyseer_df$n_R_min >= 5,]
+```
+
+Recalculate FDR with reduced marker set
+
+```{r}
+pyseer_df$FDR.global <- p.adjust(pyseer_df$lrt.pvalue, method = "fdr")
+```
+
+Export. There are 2236 variants at FDR \< 0.05.
+
+```{r}
+out <- pyseer_df[!is.na(pyseer_df$lrt.pvalue),
+                 c("phenotype", "variant", "major_allele", "minor_allele",
+                   "Variants", "af", "lrt.pvalue",
+                   "FDR.global", "beta", "n_S_maj", "n_S_min",
+                   "n_R_maj", "n_R_min", "odds_ratio",
+                   "S_lineages_minor_allele", "R_lineages_minor_allele",
+                   "Gene")]
+
+colnames(out)[c(1,2,6,7)] <- c("Drug", "Aggregate_variant",
+                             "Allele_frequency", "P.value")
+
+out <- out[order(out$P.value),]
+
+#sort(table(out$Gene[out$FDR.global < 0.01]))
+
+#write.table(out[out$FDR.global < 0.05,],
+#            file = "../results/pyseer_out/pyseer_results_all_pe_ppe_2025-05-23.txt",
+#            sep = "\t", row.names = FALSE, col.names = TRUE)
+```
+
+```{r}
+length(unique(out$Aggregate_variant[out$FDR.global < 0.05]))
+
+promising <- grepl(";", out$R_lineages_minor_allele) &
+  out$FDR.global < 0.05 & !out$Gene %in% poscont_genes &
+  out$beta > 0
+
+sum(promising)
+
+head(out[promising,])
+```
+
+### Summary plots
+
+```{r}
+library(ggplot2)
+```
+
+```{r}
+pyseer_df$Significance <- "Not sig."
+pyseer_df$Significance[pyseer_df$FDR.global < 0.05 &
+                         pyseer_df$Gene %in% poscont_genes] <-
+  "FDR < 0.05, ctrl gene"
+pyseer_df$Significance[pyseer_df$FDR.global < 0.05 &
+                         !pyseer_df$Gene %in% poscont_genes] <-
+  "FDR < 0.05, PE/PPE"
+```
+
+```{r}
+p <- ggplot(pyseer_df[!is.na(pyseer_df$lrt.pvalue),],
+       aes(x = af, y = odds_ratio, color = Significance)) +
+  geom_point() +
+  scale_y_log10() +
+  scale_color_manual(values = c("blue", "red", "grey20")) +
+  xlab("Allele frequency") + ylab("Odds ratio")
+print(p)
+```
+
+```{r}
+tiff("../results/figures/odds_vs_af_2025-05-23.tiff",
+     compression = "lzw", res = 200, width = 1200, height = 1200)
+print(p)
+dev.off()
+```
+
+```{r}
+p <- ggplot(pyseer_df[!is.na(pyseer_df$lrt.pvalue),],
+       aes(x = af, y = beta, color = Significance)) +
+  geom_hline(yintercept = 0) +
+  geom_point() +
+  xlab("Allele frequency") + ylab("Beta") +
+  scale_color_manual(values = c("blue", "red", "grey20"))
+print(p)
+```
+
+```{r}
+tiff("../results/figures/beta_vs_af_2025-05-23.tiff",
+     compression = "lzw", res = 200, width = 1200, height = 1200)
+print(p)
+dev.off()
+```
+
+```{r}
+ggplot(pyseer_df[!is.na(pyseer_df$lrt.pvalue),],
+       aes(x = af, y = odds_ratio, color = Significance)) +
+  geom_point() +
+  scale_y_log10() +
+  scale_color_manual(values = c("blue", "red", "grey20")) +
+  xlab("Allele frequency") + ylab("Odds ratio") +
+  facet_wrap(vars(phenotype))
+```
+
+Add in top hits of interest
+
+```{r}
+lb <- "Top 10 PPE"
+pyseer_df$Significance[pyseer_df$phenotype == "Amikacin" &
+         pyseer_df$variant == "PPE42:290:substitution"] <- lb
+pyseer_df$Significance[pyseer_df$phenotype == "Ethambutol" &
+         pyseer_df$variant == "PPE35:539:substitution"] <- lb
+pyseer_df$Significance[pyseer_df$phenotype == "Kanamycin" &
+         pyseer_df$variant == "PPE42:290:substitution"] <- lb
+pyseer_df$Significance[pyseer_df$phenotype == "Amikacin" &
+         pyseer_df$variant == "PPE3:60:substitution"] <- lb
+pyseer_df$Significance[pyseer_df$phenotype == "Amikacin" &
+         pyseer_df$variant == "PPE51:222:substitution"] <- lb
+pyseer_df$Significance[pyseer_df$phenotype == "Ethionamide" &
+         pyseer_df$variant == "PPE36:125:substitution"] <- lb
+pyseer_df$Significance[pyseer_df$phenotype == "Amikacin" &
+         pyseer_df$variant == "PPE37:381:substitution"] <- lb
+pyseer_df$Significance[pyseer_df$phenotype == "Amikacin" &
+         pyseer_df$variant == "PPE47:124:substitution"] <- lb
+pyseer_df$Significance[pyseer_df$phenotype == "Ethionamide" &
+         pyseer_df$variant == "PPE10:433:substitution"] <- lb
+pyseer_df$Significance[pyseer_df$phenotype == "Ethambutol" &
+         pyseer_df$variant == "PPE8:3015:substitution"] <- lb
+
+table(pyseer_df$Significance)
+
+pyseer_df$Significance <-
+  factor(pyseer_df$Significance,
+         levels = c("Not sig.", "FDR < 0.05, ctrl gene",
+                    "FDR < 0.05, PE/PPE", "Top 10 PPE"))
+
+pyseer_df <- pyseer_df[order(pyseer_df$Significance),]
+```
+
+```{r}
+p <- ggplot(pyseer_df[!is.na(pyseer_df$lrt.pvalue),],
+       aes(x = af, y = odds_ratio, color = Significance)) +
+  geom_point() +
+  scale_y_log10() +
+  scale_color_manual(values = c("grey20", "#92c5de",
+                                "#f4a582", "#ca0020")) +
+  xlab("Allele frequency") + ylab("Odds ratio")
+print(p)
+```
+
+```{r}
+tiff("../results/figures/odds_vs_af_2025-05-29.tiff",
+     compression = "lzw", res = 200, width = 1200, height = 1200)
+print(p)
+dev.off()
+```
+
+## Read depth in PE/PPE family vs other protein-coding genes
+
+This family is notoriously difficult to sequence, so we would like to document read depth on these genes vs. others.
+
+```{r}
+library(Rsubread)
+library(ggplot2)
+```
+
+There are 3926 BAMs from TBportal. May need to go back and pull the original 2600 from the temp directories.
+
+```{r}
+bamfiles <- list.files("../../2024-08_grundner_gatk/results/bwa",
+                       ".*\\.bam$")
+```
+
+For now count on the TBportal files. See script featurecounts_tbportal_2025-05-22.R. Quick testing code below.
+
+```{r}
+gff_cds <- gff[gff$type == "CDS"]
+
+saf_cds <- data.frame(GeneID = gff_cds$Locus,
+                      Chr = seqnames(gff_cds),
+                      start = start(gff_cds),
+                      end = end(gff_cds),
+                      strand = strand(gff_cds))
+saf_cds$Chr <- "MT_H37RV_V3"
+
+fl <- paste0("../../2024-08_grundner_gatk/results/bwa/", bamfiles)
+
+tblist <- featureCounts(fl[1:50],
+                        annot.ext = saf_cds,
+                        strandSpecific = 0L,
+                        isPairedEnd = TRUE,
+                        nthreads = 1L)
+```
+
+Load in script output and calculate RPKM.
+
+```{r}
+tblist <- readRDS("../results/R_objects/featurecounts_tbportal_2025-05-22.rds")
+
+libsizes <- colSums(tblist$counts)
+genelengths <- tblist$annotation$End - tblist$annotation$Start + 1L
+
+rpm <- sweep(tblist$counts, 2, libsizes, "/") * 1e6
+rpkm <- sweep(rpm, 1, genelengths, "/") * 1e3
+
+summary(as.vector(rpkm))
+summary(as.vector(tblist$counts))
+```
+
+Mean RPKM per gene
+
+```{r}
+mean_rpkm <- rowMeans(rpkm)
+
+summary(mean_rpkm)
+
+rpkm_df <- data.frame(Locus = rownames(rpkm),
+                      Mean_RPKM = mean_rpkm,
+                      Is_PE_PPE = rownames(rpkm) %in% pe_ppe_geneids,
+                      Gene = gff$Name[match(rownames(rpkm), gff$Locus)])
+
+rpkm_df$Family <- NA_character_
+rpkm_df$Family[grepl("^PE", rpkm_df$Gene) |
+                 rpkm_df$Gene == "lipX"] <- "PE"
+rpkm_df$Family[grepl("^PPE", rpkm_df$Gene)] <- "PPE"
+rpkm_df$Family[grepl("PGRS", rpkm_df$Gene) |
+                 rpkm_df$Gene %in% c("lipY", "wag22")] <- "PGRS"
+rpkm_df$Family[!rpkm_df$Is_PE_PPE] <- "other"
+```
+
+Visualize differences between PE/PPE and other genes
+
+```{r}
+p <- ggplot(rpkm_df, aes(x = Is_PE_PPE, y = Mean_RPKM)) +
+  geom_violin(aes(fill = Is_PE_PPE), draw_quantiles = 0.5) +
+  geom_point() +
+  ggtitle("TBPortal sequencing read depth, PE/PPE vs other genes")
+
+print(p)
+```
+
+```{r}
+tiff("../results/figures/tbportal_pe_ppe_depth_2025-05-23.tiff",
+     compression = "lzw", res = 200, height = 1200, width = 1200)
+print(p)
+dev.off()
+```
+
+```{r}
+p <- ggplot(rpkm_df, aes(x = Family, y = Mean_RPKM)) +
+  geom_violin(aes(fill = Family), draw_quantiles = 0.5) +
+  geom_point() +
+  ggtitle("TBPortal sequencing read depth, PE/PPE vs other genes")
+
+print(p)
+```
+
+```{r}
+tiff("../results/figures/tbportal_pe_ppe_depth2_2025-05-23.tiff",
+     compression = "lzw", res = 200, height = 1200, width = 1200)
+print(p)
+dev.off()
+```
+
+## Variant quality in PE/PPE vs. other genes
+
+```{r}
+library(VariantAnnotation)
+library(ggplot2)
+```
+
+### Full dataset
+
+```{r}
+vfile <- VcfFile("../results/vcf/Mtub_3datasets_fullgenome.norm.vcf.gz")
+```
+
+```{r}
+vcf0 <- readVcf(vfile, param = ScanVcfParam(geno = NA))
+```
+
+```{r}
+summary(rowRanges(vcf0)$QUAL)
+
+summary(info(vcf0)$MQ)
+```
+
+```{r}
+rpkm_df$Avg_QUAL <- NA_real_
+rpkm_df$Avg_MQ <- NA_real_
+
+for(i in seq_len(nrow(rpkm_df))){
+  loc <- rpkm_df$Locus[i]
+  gr <- gff[gff$Locus == loc]
+  gr <- GRanges(seqnames = "MT_H37RV_V3", ranges = ranges(gr))
+  qh <- queryHits(findOverlaps(vcf0, gr))
+  rpkm_df$Avg_QUAL[i] <- mean(rowRanges(vcf0)$QUAL[qh])
+  rpkm_df$Avg_MQ[i] <- mean(info(vcf0)$MQ[qh])
+}
+```
+
+```{r}
+p <- ggplot(rpkm_df, aes(x = Family, y = Avg_QUAL)) +
+  geom_violin(aes(fill = Family), draw_quantiles = 0.5) +
+  geom_point() +
+  ggtitle("Average variant quality, PE/PPE vs other genes",
+          subtitle = "Full dataset") +
+  scale_y_log10()
+
+print(p)
+```
+
+```{r}
+tiff("../results/figures/pe_ppe_qual_2025-05-29.tiff",
+     compression = "lzw", res = 200, height = 1200, width = 1200)
+print(p)
+dev.off()
+```
+
+```{r}
+p <- ggplot(rpkm_df, aes(x = Family, y = Avg_MQ)) +
+  geom_violin(aes(fill = Family), draw_quantiles = 0.5) +
+  geom_point() +
+  ggtitle("Average variant mapping quality, PE/PPE vs other genes")
+
+print(p)
+```
+
+### Original dataset with 3k samples
+
+```{r}
+vfile <- VcfFile("../results/vcf/Mtub_3k_GATK_norm.vcf.gz")
+
+vcf1 <- readVcf(vfile, param = ScanVcfParam(geno = NA))
+```
+
+```{r}
+rpkm_df$Avg_QUAL_3k <- NA_real_
+rpkm_df$Avg_MQ_3k <- NA_real_
+
+for(i in seq_len(nrow(rpkm_df))){
+  if(i %% 100 == 0) print(i)
+  loc <- rpkm_df$Locus[i]
+  gr <- gff[gff$Locus == loc]
+  gr <- GRanges(seqnames = "MT_H37RV_V3", ranges = ranges(gr))
+  qh <- queryHits(findOverlaps(vcf1, gr))
+  rpkm_df$Avg_QUAL_3k[i] <- mean(rowRanges(vcf1)$QUAL[qh])
+  rpkm_df$Avg_MQ_3k[i] <- mean(info(vcf1)$MQ[qh])
+}
+```
+
+```{r}
+p <- ggplot(rpkm_df, aes(x = Family, y = Avg_QUAL_3k)) +
+  geom_violin(aes(fill = Family), draw_quantiles = 0.5) +
+  geom_point() +
+  ggtitle("Average variant quality, PE/PPE vs other genes",
+          subtitle = "Original 2662 samples") +
+  scale_y_log10()
+
+print(p)
+```
+
+```{r}
+tiff("../results/figures/pe_ppe_qual_orig3k_2025-05-29.tiff",
+     compression = "lzw", res = 200, height = 1200, width = 1200)
+print(p)
+dev.off()
+```
+
+```{r}
+p <- ggplot(rpkm_df, aes(x = Family, y = Avg_MQ_3k)) +
+  geom_violin(aes(fill = Family), draw_quantiles = 0.5) +
+  #geom_point() +
+  ggtitle("Average variant mapping quality, PE/PPE vs other genes",
+          subtitle = "Original 2662 samples") +
+  ylab("Average MQ")
+
+print(p)
+```
+
+```{r}
+tiff("../results/figures/pe_ppe_mq_orig3k_2025-06-03.tiff",
+     compression = "lzw", res = 200, height = 1200, width = 1200)
+print(p)
+dev.off()
+```
+
+## Additional tallies for materials and methods
+
+```{r}
+library(VariantAnnotation)
+library(GenomicRanges)
+```
+
+### Number of nucleotide variants in tested genes
+
+```{r}
+geneGR <- readRDS("../results/R_objects/gene_locations_2025-05-14.rds")
+
+exclude_genes <- c("lipY", "wag22",
+                   grep("PGRS", names(geneGR), value = TRUE))
+
+geneGR <- geneGR[!names(geneGR) %in% exclude_genes]
+
+geneGR_prom <- promoters(geneGR, upstream = 150, downstream = 0)
+
+names(geneGR_prom) <- paste0(names(geneGR), "_promoter")
+
+bcftools_df <- data.frame(Chromosome = seqnames(geneGR))
+minstrand <- as.character(strand(geneGR)) == "-"
+bcftools_df$Start <- start(geneGR_prom)
+bcftools_df$Start[minstrand] <- start(geneGR)[minstrand]
+bcftools_df$End <- end(geneGR)
+bcftools_df$End[minstrand] <- end(geneGR_prom)[minstrand]
+bcftools_df <- bcftools_df[order(bcftools_df$Start),]
+
+bcftools_gr <- GRanges(seqnames = bcftools_df$Chromosome,
+                       ranges = IRanges(bcftools_df$Start,
+                                        bcftools_df$End))
+bcftools_gr <- reduce(bcftools_gr)
+```
+
+```{r}
+varranges <- readVcf("../results/vcf/Mtub_3datasets_173genes.vcf.gz",
+               param = ScanVcfParam(geno = NA, which = bcftools_gr))
+```
+
+```{r}
+nrow(varranges) # 19154
+length(unlist(rowRanges(varranges)$ALT)) # 19154
+length(unique(start(varranges))) # 18310
+```
+
+### Number of agglomerated variants tested
+
+```{r}
+pyseer_df <- readRDS("../results/R_objects/pyseer_output_2025-05-20.rds")
+
+pyseer_df$Gene <- sub("\\:.*", "", pyseer_df$variant)
+
+pyseer_df <- pyseer_df[!pyseer_df$Gene %in% exclude_genes,]
+
+pyseer_df <- pyseer_df[pyseer_df$n_S_min + pyseer_df$n_R_min >= 5,]
+
+pyseer_df$FDR.global <- p.adjust(pyseer_df$lrt.pvalue, method = "fdr")
+
+pyseer_df$vartype <- sapply(strsplit(pyseer_df$variant, ":"), `[`, 3)
+
+pyseer_df <- pyseer_df[,!colnames(pyseer_df) %in% c("n_S_REF", "n_S_ALT", "n_R_REF", "n_R_ALT")]
+```
+
+In association, 357 unique promoter variants and 3418 unique coding variants were used.
+
+```{r}
+length(unique(pyseer_df$variant[pyseer_df$vartype == "promoter"]))
+
+length(unique(pyseer_df$variant[pyseer_df$vartype != "promoter"]))
+
+# write.table(pyseer_df[pyseer_df$vartype == "promoter",],
+#             file = "../results/pyseer_res_filt/pyseer_res_promoter_357.txt",
+#             row.names = FALSE, col.names = TRUE, sep = "\t")
+# 
+# write.table(pyseer_df[pyseer_df$vartype != "promoter",],
+#             file = "../results/pyseer_res_filt/pyseer_res_coding_3418.txt",
+#             row.names = FALSE, col.names = TRUE, sep = "\t")
+```
+
+This resulted in 78 significant promoter variants and 790 significant coding variants.
+
+```{r}
+sig <- !is.na(pyseer_df$FDR.global) & pyseer_df$FDR.global < 0.05
+
+length(unique(pyseer_df$variant[pyseer_df$vartype == "promoter" & sig]))
+
+length(unique(pyseer_df$variant[pyseer_df$vartype != "promoter" & sig]))
+
+# write.table(pyseer_df[pyseer_df$vartype == "promoter" & sig,],
+#             file = "../results/pyseer_res_filt/pyseer_res_promoter_sig_78.txt",
+#             row.names = FALSE, col.names = TRUE, sep = "\t")
+# 
+# write.table(pyseer_df[pyseer_df$vartype != "promoter" & sig,],
+#             file = "../results/pyseer_res_filt/pyseer_res_coding_sig_790.txt",
+#             row.names = FALSE, col.names = TRUE, sep = "\t")
+```
+
+There were 72 associations if we cut it down to those in which the minor allele was absent in susceptible individuals, and was found in resistant strains of at least two major lineages. This includes 6 promoter variants and 41 coding variants.
+
+```{r}
+pyseer_df$N_maj_lin_R <-
+  sapply(strsplit(pyseer_df$R_lineages_minor_allele, ";"),
+         \(x){
+           y <- sub("\\..*", "", x)
+           return(length(unique(y)))
+         })
+
+stringent <- sig & pyseer_df$n_S_min == 0 & pyseer_df$N_maj_lin_R > 1
+
+length(unique(pyseer_df$variant[pyseer_df$vartype == "promoter" &
+                                  stringent]))
+
+length(unique(pyseer_df$variant[pyseer_df$vartype != "promoter" & 
+                                  stringent]))
+
+table(pyseer_df$Gene[stringent])
+
+# write.table(pyseer_df[pyseer_df$vartype == "promoter" & stringent,],
+#             file = "../results/pyseer_res_filt/pyseer_res_promoter_stringent_6.txt",
+#             row.names = FALSE, col.names = TRUE, sep = "\t")
+# 
+# write.table(pyseer_df[pyseer_df$vartype != "promoter" & stringent,],
+#             file = "../results/pyseer_res_filt/pyseer_res_coding_stringent_41.txt",
+#             row.names = FALSE, col.names = TRUE, sep = "\t")
+```
+
+```{r}
+require(dplyr)
+
+pyseer_df %>%
+  filter(Gene == "PPE42") %>%
+  filter(FDR.global < 0.05) %>%
+  arrange(lrt.pvalue) %>%
+  select(phenotype, variant, FDR.global, lrt.pvalue,
+         n_S_maj, n_S_min, n_R_maj, n_R_min, minor_allele, N_maj_lin_R)
+```

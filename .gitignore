@@ -1,0 +1,10 @@
+results
+.Rproj.user
+slurm*.out
+gapit*.out
+pyseer*.out
+.Rhistory
+TB_Portals*.csv
+mpileup_restart_2024-12-10.R
+*.gff
+.Rsubread*

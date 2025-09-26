@@ -1,0 +1,18 @@
+"GENE_ID","POSITION","END","SEQ_ID","STRAND","REAL_G","ENTREZ_ID","NAME","PRODUCT","N_EXON_BASES"
+"Rv0006",7302,9818,"MT_H37RV_V3","+",TRUE,887105,"gyrA","DNA gyrase subunit A",2517
+"Rv0014c",15590,17470,"MT_H37RV_V3","-",TRUE,887072,"pknB","serine/threonine-protein kinase PknB",1881
+"Rv0015c",17467,18762,"MT_H37RV_V3","-",TRUE,885953,"pknA","serine/threonine-protein kinase PknA",1296
+"Rv0018c",21637,23181,"MT_H37RV_V3","-",TRUE,887070,"pstP","phosphoserine/threonine phosphatase PstP",1545
+"Rv0410c",495062,497314,"MT_H37RV_V3","-",TRUE,886397,"pknG","serine/threonine-protein kinase PknG",2253
+"Rv0667",759807,763325,"MT_H37RV_V3","+",TRUE,888164,"rpoB","DNA-directed RNA polymerase subunit beta",3519
+"Rv0931c",1037920,1039914,"MT_H37RV_V3","-",TRUE,885607,"pknD","serine/threonine-protein kinase PknD",1995
+"Rv1266c",1413960,1415840,"MT_H37RV_V3","-",TRUE,887023,"pknH","serine/threonine-protein kinase PknH",1881
+"Rv1484",1674202,1675011,"MT_H37RV_V3","+",TRUE,886523,"inhA","NADH-dependent enoyl-[ACP] reductase",810
+"Rv1743",1969004,1970704,"MT_H37RV_V3","+",TRUE,885284,"pknE","serine/threonine-protein kinase PknE",1701
+"Rv1746",1972138,1973568,"MT_H37RV_V3","+",TRUE,885275,"pknF","serine/threonine-protein kinase PknF",1431
+"Rv1908c",2153889,2156111,"MT_H37RV_V3","-",TRUE,885638,"katG","catalase-peroxidase",2223
+"Rv2088",2344411,2346180,"MT_H37RV_V3","+",TRUE,888322,"pknJ","transmembrane serine/threonine-protein kinase PknJ",1770
+"Rv2234",2507146,2507637,"MT_H37RV_V3","+",TRUE,887373,"ptpA","protein-tyrosine-phosphatase",492
+"Rv2428",2726193,2726780,"MT_H37RV_V3","+",TRUE,885717,"ahpC","alkyl hydroperoxide reductase subunit AhpC",588
+"Rv2914c",3221767,3223524,"MT_H37RV_V3","-",TRUE,887642,"pknI","serine/threonine-protein kinase PknI",1758
+"Rv3080c",3442656,3445988,"MT_H37RV_V3","-",TRUE,888659,"pknK","serine/threonine-protein kinase PknK",3333
